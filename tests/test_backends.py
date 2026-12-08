@@ -1,5 +1,6 @@
 import io
 import json
+import urllib.error
 import unittest
 from unittest.mock import patch
 
@@ -140,16 +141,21 @@ class BackendTests(unittest.TestCase):
 
     def test_backend_parameter_support(self):
         litert = contextual2.ChatModel("litert", "gemma4-26b")
+        mlx = contextual2.ChatModel("mlx", "gemma4-e4b-auslaw-v0.1")
         ollama = contextual2.ChatModel("ollama", "qwen3:8b")
 
         self.assertNotIn("repeat_penalty", contextual2.supported_parameters(litert))
+        self.assertIn("repeat_penalty", contextual2.supported_parameters(mlx))
         self.assertIn("repeat_penalty", contextual2.supported_parameters(ollama))
         self.assertIn("temperature", contextual2.supported_parameters(litert))
+        self.assertNotIn("num_ctx", contextual2.supported_parameters(mlx))
 
     @patch("contextual2.Prompt.ask", return_value="2")
+    @patch("contextual2.list_mlx_models", return_value=[])
+    @patch("contextual2.mlx_local_configuration_available", return_value=False)
     @patch("contextual2.list_litert_models", return_value=["gemma4-26b"])
     @patch("contextual2.ollama.list")
-    def test_grouped_picker_selection_carries_backend(self, ollama_list, _litert_models, _prompt):
+    def test_grouped_picker_selection_carries_backend(self, ollama_list, _litert_models, _mlx_local, _mlx_models, _prompt):
         ollama_list.return_value = {"models": [{"model": "qwen3:4b-instruct"}]}
 
         selected = contextual2.select_chat_model(is_interactive=True)
@@ -170,6 +176,161 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(prepared[0], messages[0])
         self.assertEqual(prepared[-1], messages[-1])
         self.assertNotEqual(prepared[1].get("content"), "B" * 1500)
+
+    def test_mlx_parameter_translation(self):
+        model = contextual2.ChatModel("mlx", "/Users/stlu5334/auslaw-gemma/models/gemma4-e4b-auslaw-v0.1")
+        body = contextual2.mlx_request_body(
+            model,
+            [{"role": "user", "content": "Hello"}],
+            {
+                "temperature": 0.3,
+                "top_p": 0.9,
+                "top_k": 40,
+                "min_p": 0.05,
+                "seed": 7,
+                "num_predict": 512,
+                "repeat_penalty": 1.1,
+                "stop": ["END"],
+                "num_ctx": 8192,
+            },
+            thinking_enabled=True,
+            stream=True,
+        )
+
+        self.assertEqual(body["model"], "/Users/stlu5334/auslaw-gemma/models/gemma4-e4b-auslaw-v0.1")
+        self.assertEqual(model.display_name, "gemma4-e4b-auslaw-v0.1")
+        self.assertEqual(body["max_tokens"], 512)
+        self.assertEqual(body["repetition_penalty"], 1.1)
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": True})
+        self.assertEqual(body["stream_options"], {"include_usage": True})
+        self.assertNotIn("num_ctx", body)
+
+    def test_mlx_request_has_default_max_tokens(self):
+        model = contextual2.ChatModel("mlx", "gemma4-e4b-auslaw-v0.1")
+        body = contextual2.mlx_request_body(
+            model,
+            [{"role": "user", "content": "Hello"}],
+            {},
+            thinking_enabled=False,
+            stream=False,
+        )
+
+        self.assertEqual(body["max_tokens"], contextual2.MLX_DEFAULT_MAX_COMPLETION_TOKENS)
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+
+    @patch("contextual2.urllib.request.urlopen")
+    def test_mlx_model_discovery(self, urlopen):
+        urlopen.return_value = io.BytesIO(json.dumps({
+            "data": [
+                {"id": "/Users/stlu5334/auslaw-gemma/models/gemma4-e4b-auslaw-v0.1"},
+                {"id": "mlx-community/Qwen3-8B-4bit"},
+            ],
+        }).encode("utf-8"))
+
+        self.assertEqual(
+            contextual2.list_mlx_models(),
+            [
+                "/Users/stlu5334/auslaw-gemma/models/gemma4-e4b-auslaw-v0.1",
+                "mlx-community/Qwen3-8B-4bit",
+            ],
+        )
+
+    def test_mlx_server_launches_configured_model(self):
+        expected_model = "/Users/stlu5334/auslaw-gemma/models/gemma4-e4b-auslaw-v0.1"
+        with patch.object(contextual2, "_mlx_server_process", None), \
+                patch.object(contextual2, "_mlx_server_models", side_effect=[
+                    urllib.error.URLError("server is not running"),
+                    [expected_model],
+                ]), \
+                patch.object(contextual2.subprocess, "Popen") as popen, \
+                patch.object(contextual2.os.path, "isfile", return_value=True), \
+                patch.object(contextual2.os, "access", return_value=True):
+            process = popen.return_value
+            process.poll.return_value = None
+
+            contextual2.ensure_mlx_server()
+
+        popen.assert_called_once_with(
+            [
+                "/Users/stlu5334/auslaw-gemma/.venv/bin/mlx_lm.server",
+                "--host", "127.0.0.1",
+                "--port", "8080",
+                "--model", expected_model,
+            ],
+            stdin=contextual2.subprocess.DEVNULL,
+            stdout=contextual2.subprocess.DEVNULL,
+            stderr=contextual2.subprocess.DEVNULL,
+        )
+
+    def test_configured_mlx_model_is_selectable_without_running_server(self):
+        expected_model = "/Users/stlu5334/auslaw-gemma/models/gemma4-e4b-auslaw-v0.1"
+        with patch.object(contextual2.ollama, "list", return_value={"models": []}), \
+                patch.object(contextual2, "list_litert_models", return_value=[]), \
+                patch.object(contextual2, "list_mlx_models", side_effect=urllib.error.URLError("server is not running")), \
+                patch.object(contextual2, "mlx_local_configuration_available", return_value=True), \
+                patch.object(contextual2, "ensure_mlx_server") as ensure, \
+                patch.object(contextual2.Prompt, "ask", return_value="1"):
+            selected = contextual2.select_chat_model(is_interactive=True)
+
+        self.assertEqual(selected, contextual2.ChatModel("mlx", expected_model))
+        ensure.assert_called_once()
+
+    @patch("contextual2.ensure_mlx_server", return_value=None)
+    @patch("contextual2.urllib.request.urlopen")
+    def test_mlx_stream_is_normalised_for_the_ui(self, urlopen, _ensure):
+        events = [
+            {"choices": [{"delta": {"reasoning": "Step 1."}}]},
+            {"choices": [{"delta": {"content": "Answer"}}]},
+            {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 6}},
+        ]
+        stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+        stream += "data: [DONE]\n\n"
+        urlopen.return_value = io.BytesIO(stream.encode("utf-8"))
+
+        model = contextual2.ChatModel("mlx", "gemma4-e4b-auslaw-v0.1")
+        chunks = list(contextual2.mlx_chat_stream(
+            model,
+            [{"role": "user", "content": "Hello"}],
+            {},
+            thinking_enabled=True,
+        ))
+
+        self.assertEqual("".join(chunk["message"]["thinking"] for chunk in chunks), "Step 1.")
+        self.assertEqual("".join(chunk["message"]["content"] for chunk in chunks), "Answer")
+        self.assertTrue(chunks[-1]["done"])
+        self.assertEqual(chunks[-1]["prompt_eval_count"], 10)
+        self.assertEqual(chunks[-1]["eval_count"], 6)
+
+    @patch("contextual2.ensure_mlx_server", return_value=None)
+    @patch("contextual2.urllib.request.urlopen")
+    def test_mlx_chat_once(self, urlopen, _ensure):
+        urlopen.return_value = io.BytesIO(json.dumps({
+            "choices": [{"message": {"role": "assistant", "content": "OK", "reasoning": "Brief"}}],
+            "usage": {"prompt_tokens": 4, "completion_tokens": 2},
+        }).encode("utf-8"))
+
+        model = contextual2.ChatModel("mlx", "gemma4-e4b-auslaw-v0.1")
+        result = contextual2.chat_once(model, [{"role": "user", "content": "Hi"}], {}, thinking_enabled=False)
+
+        self.assertEqual(result["message"]["content"], "OK")
+        self.assertEqual(result["message"]["thinking"], "Brief")
+        self.assertEqual(result["prompt_eval_count"], 4)
+        self.assertEqual(result["eval_count"], 2)
+
+    @patch("contextual2.ensure_mlx_server", return_value=None)
+    @patch("contextual2.Prompt.ask", return_value="3")
+    @patch("contextual2.list_mlx_models", return_value=["/Users/stlu5334/auslaw-gemma/models/gemma4-e4b-auslaw-v0.1"])
+    @patch("contextual2.list_litert_models", return_value=["gemma4-26b"])
+    @patch("contextual2.ollama.list")
+    def test_grouped_picker_selection_carries_mlx_backend(self, ollama_list, _litert_models, _mlx_models, _prompt, _ensure):
+        ollama_list.return_value = {"models": [{"model": "qwen3:4b-instruct"}]}
+
+        selected = contextual2.select_chat_model(is_interactive=True)
+
+        self.assertEqual(
+            selected,
+            contextual2.ChatModel("mlx", "/Users/stlu5334/auslaw-gemma/models/gemma4-e4b-auslaw-v0.1"),
+        )
 
 
 if __name__ == "__main__":

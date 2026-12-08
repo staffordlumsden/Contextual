@@ -4,11 +4,13 @@
 **Author:** Stafford Lumsden  
 **Project site:** https://staffordlumsden.github.io/Contextual/  
 
-Welcome to **Contextual**, a feature rich CLI for interacting with local models served by Ollama, LiteRT-LM and Apple Foundation Models. Ollama-compatible Hugging Face models can also be imported from the chat-model picker.
+Welcome to **Contextual**, a feature rich CLI for interacting with local models served by Ollama, LiteRT-LM, MLX-LM and Apple Foundation Models. Ollama-compatible Hugging Face models can also be imported from the chat-model picker.
 
 > **New in v. 7.0 [Interface]:** A Seoul256 interface with coloured multiline input, borderless shaded sections and `/light` and `/dark` themes. The status area shows context capacity, approximate context remaining and colour-coded session token totals. Long responses leave only their completed Markdown rendering in scrollback, and Apple Foundation Models token reporting is fixed. Image generation has been removed.
 
 > **New in v. 6.0:** Contextual can chat with Apple’s on-device Foundation Model. Select **AFM3 Core Advanced** in the **Apple Foundation Models** section; Contextual starts `fm serve` on `127.0.0.1:1976` when needed and uses its OpenAI-compatible Chat Completions endpoint. The server is stopped when Contextual exits if Contextual started it.
+
+> **MLX-LM (macOS):** Select **gemma4-e4b-auslaw-v0.1** in the **MLX served model** section. Contextual starts the configured `mlx_lm.server` command on `127.0.0.1:8080` when needed, reuses a compatible server already running there, and stops only a server process it started itself when Contextual exits.
 
 > **New in v. 5.0:** The chat-model picker now discovers and groups models served by Ollama and LiteRT-LM. Selecting a model selects its backend automatically. System prompts, thinking controls, presets, parameter commands, streaming and response statistics use the selected backend. Parameters unsupported by that backend are identified rather than silently passed through.
 
@@ -86,7 +88,8 @@ List available fonts with:
 - 📄 **Document Chat**: Load `.txt`, `.md`, `.docx`, `.pdf`, `.csv`, and `.xlsx` files, chunk them, and query with a chosen embedding model.
 - 🔍 **RAG (Retrieval-Augmented Generation)**: [Chonkie](https://github.com/feyninc/chonkie)-backed recursive document chunking, embedding, storage in ChromaDB, and context-aware answers.
 - 🧠 **EmbeddingGemma**: Optimized support for `task: query embedding | query:` and `task: document embedding | text:` prefixes to improve semantic retrieval.
-- 🔥 **Backend-aware Model Switching**: Select from grouped Ollama, LiteRT-LM and Apple Foundation Models, or import an Ollama-compatible Hugging Face model.
+- 🔥 **Backend-aware Model Switching**: Select from grouped Ollama, LiteRT-LM, MLX-LM and Apple Foundation Models, or import an Ollama-compatible Hugging Face model.
+- 🧠 **MLX-LM Auslaw-Gemma**: Select the configured local MLX model and let Contextual start its OpenAI-compatible server when needed.
 - 🧮 **Token Stats and Analytics**: View session stats with `/stats`, and toggle backend response metrics with `/set verbose`.
 - 📝 **Conversation Saving**: Export chats in Markdown or plain text.
 - 🧩 **CSV Cleaning Mode**: Automatically clean and reformat CSVs for model-friendly analysis.
@@ -159,6 +162,26 @@ List available fonts with:
    ```
 
    Contextual detects this reserved-token failure and rejects the response so it is not added to the conversation history.
+
+   ### MLX-LM Auslaw-Gemma (macOS)
+
+   If the Auslaw-Gemma environment is installed at the default paths, select **gemma4-e4b-auslaw-v0.1** in Contextual. The model is offered even when `mlx_lm.server` is not already running, and Contextual starts it automatically:
+
+   ```bash
+   /Users/stlu5334/auslaw-gemma/.venv/bin/mlx_lm.server \
+     --model /Users/stlu5334/auslaw-gemma/models/gemma4-e4b-auslaw-v0.1 \
+     --port 8080
+   ```
+
+   To use different local paths, set these variables before starting Contextual:
+
+   ```bash
+   CONTEXTUAL_MLX_MODEL_PATH=/path/to/model \
+   CONTEXTUAL_MLX_SERVER_COMMAND=/path/to/venv/bin/mlx_lm.server \
+   python contextual2.py
+   ```
+
+   Contextual uses the server’s OpenAI-compatible endpoint at `http://127.0.0.1:8080/v1` by default. Set `CONTEXTUAL_MLX_BASE_URL` only when connecting to a separately managed endpoint; Contextual does not start a server for a custom base URL.
 
 3. **Run Contextual:**
    ```bash
