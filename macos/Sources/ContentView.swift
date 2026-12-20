@@ -123,7 +123,7 @@ struct SidebarView: View {
                                             .font(.system(size: 12, weight: store.selectedModel?.id == model.id ? .semibold : .regular))
                                             .lineLimit(1)
                                         if model.isCachedOnly {
-                                            Text("Cached · auto-starts mlx_lm.server")
+                                            Text(model.backend == .afm ? "On-device · auto-starts fm serve" : "Cached · auto-starts mlx_lm.server")
                                                 .font(.system(size: 9))
                                                 .foregroundStyle(.secondary)
                                         }

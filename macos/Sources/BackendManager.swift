@@ -3,6 +3,7 @@ import Foundation
 final class BackendManager {
     private var mlxProcess: Process?
     private var mlxProcessModel: String?
+    private var afmProcess: Process?
     private let processLock = NSLock()
 
     private let reservedTokenRegex = try? NSRegularExpression(
@@ -12,6 +13,7 @@ final class BackendManager {
 
     deinit {
         stopMLXServer()
+        stopAFMServer()
     }
 
     // MARK: - Discovery
@@ -46,7 +48,9 @@ final class BackendManager {
         }
 
         let afmFinal: [ChatModel] = afm.isEmpty
-            ? []
+            ? (findExecutable(named: "fm") != nil
+                ? [ChatModel(backend: .afm, model: ContextualConstants.afmModelID, isCachedOnly: true)]
+                : [])
             : afm
 
         var all: [ChatModel] = []
@@ -282,6 +286,81 @@ final class BackendManager {
         defer { processLock.unlock() }
         guard let proc = mlxProcess, proc.isRunning else { return false }
         return mlxProcessModel == modelID
+    }
+
+    // MARK: - Apple Foundation Models (fm serve) Lifecycle
+
+    func ensureAFMServer(settings: ContextualSettings) async throws {
+        let existing = await discoverOpenAIModels(baseURL: settings.afmBaseURL, backend: .afm)
+        if !existing.isEmpty {
+            return
+        }
+
+        guard let fmExecutable = findExecutable(named: "fm") else {
+            throw ContextualError.executableNotFound("fm")
+        }
+
+        guard let parsed = URL(string: settings.afmBaseURL),
+              let host = parsed.host else {
+            throw ContextualError.message("Invalid Apple FM base URL.")
+        }
+        let port = parsed.port ?? 1976
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: fmExecutable)
+        proc.arguments = ["serve", "--host", host, "--port", String(port)]
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = ContextualConstants.searchPATH + ":" + (env["PATH"] ?? "")
+        proc.environment = env
+        proc.standardOutput = FileHandle.nullDevice
+        let errPipe = Pipe()
+        proc.standardError = errPipe
+
+        try proc.run()
+
+        processLock.lock()
+        afmProcess = proc
+        processLock.unlock()
+
+        let deadline = Date().addingTimeInterval(15.0)
+        while Date() < deadline {
+            try Task.checkCancellation()
+            if !proc.isRunning {
+                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                let errText = String(data: errData, encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                stopAFMServer()
+                let msg = errText.isEmpty
+                    ? "fm serve exited with status \(proc.terminationStatus)."
+                    : "fm serve exited: \(errText.suffix(300))"
+                throw ContextualError.message(msg)
+            }
+            let served = await discoverOpenAIModels(baseURL: settings.afmBaseURL, backend: .afm)
+            if !served.isEmpty {
+                return
+            }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+
+        stopAFMServer()
+        throw ContextualError.serverStartTimeout("fm serve")
+    }
+
+    func stopAFMServer() {
+        processLock.lock()
+        let proc = afmProcess
+        afmProcess = nil
+        processLock.unlock()
+
+        guard let proc, proc.isRunning else { return }
+        proc.terminate()
+        let deadline = Date().addingTimeInterval(3.0)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        if proc.isRunning {
+            kill(proc.processIdentifier, SIGKILL)
+        }
     }
 
     // MARK: - Streaming Chat Dispatch

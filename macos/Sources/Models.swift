@@ -6,7 +6,7 @@ enum ContextualConstants {
     static let displayVersion = "v. 8.0 [MLX] (20 December 2026)"
     static let bundleIdentifier = "au.greatbespoke.contextual"
 
-    static let preface = "Contextual: a feature rich CLI for local chat, RAG, and data prep using local LLMs (.GGUF) served by Ollama, LiteRT-LM, Apple Foundation Models, as well as MLX Safetensors."
+    static let preface = "Contextual: a native macOS app (based on the original CLI) for local chat, RAG, and data prep using local LLMs (.GGUF) served by Ollama, LiteRT-LM, Apple Foundation Models, as well as MLX Safetensors."
 
     static func loopbackBaseURL(port: Int, suffix: String = "") -> String {
         var comps = URLComponents()

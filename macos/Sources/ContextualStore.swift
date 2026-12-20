@@ -205,6 +205,17 @@ final class ContextualStore: ObservableObject {
                     statusMessage = "MLX start failed"
                 }
             }
+        } else if model.backend == .afm {
+            Task {
+                do {
+                    statusMessage = "Starting Apple Foundation Models (fm serve)…"
+                    try await backendManager.ensureAFMServer(settings: settings)
+                    statusMessage = "Apple FM ready: \(model.displayName)"
+                } catch {
+                    errorBanner = error.localizedDescription
+                    statusMessage = "Apple FM start failed"
+                }
+            }
         } else {
             statusMessage = "Selected \(model.displayName) (\(model.backendLabel))"
         }
@@ -221,6 +232,7 @@ final class ContextualStore: ObservableObject {
         streamTask?.cancel()
         mlxLaunchTask?.cancel()
         backendManager.stopMLXServer()
+        backendManager.stopAFMServer()
     }
 
     // MARK: - Presets & Session Actions
@@ -318,6 +330,9 @@ final class ContextualStore: ObservableObject {
                             self?.mlxServerState = state
                         }
                     }
+                } else if model.backend == .afm {
+                    statusMessage = "Ensuring Apple Foundation Models (fm serve) is running…"
+                    try await backendManager.ensureAFMServer(settings: currentSettings)
                 }
 
                 var payloadMessages: [[String: String]] = []
