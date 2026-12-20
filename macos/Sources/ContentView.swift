@@ -1066,14 +1066,17 @@ struct SettingsSheet: View {
                     }
                 }
 
-                Section("Pull Model via Ollama") {
+                Section("Pull a Model from Hugging Face") {
                     HStack {
-                        TextField("owner/model-name", text: $hfDraft.modelReference)
+                        TextField("hf.co/[owner]/[model name]", text: $hfDraft.modelReference)
                         Button(hfDraft.isPulling ? "Pulling…" : "Pull") {
                             store.startHFPull()
                         }
                         .disabled(hfDraft.isPulling)
                     }
+                    Text("Uses ollama pull under the hood. Accepts hf.co/[owner]/[model name]:QUANT or a pasted ollama run command.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     if let err = hfDraft.errorMessage {
                         Text(err).font(.caption).foregroundStyle(.red)
                     }

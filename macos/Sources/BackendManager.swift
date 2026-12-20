@@ -672,9 +672,23 @@ final class BackendManager {
             throw ContextualError.executableNotFound("Ollama CLI not found on PATH.")
         }
 
-        let normalized = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+        var normalized = reference
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        for prefix in ["ollama run ", "ollama pull "] {
+            if normalized.lowercased().hasPrefix(prefix) {
+                normalized = String(normalized.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                break
+            }
+        }
         guard !normalized.isEmpty else {
-            throw ContextualError.message("Enter a model reference to pull.")
+            throw ContextualError.message("Enter a Hugging Face model reference (e.g. hf.co/[owner]/[model name]).")
+        }
+        if normalized.lowercased().hasPrefix("hf.co/"), let colonIdx = normalized.lastIndex(of: ":") {
+            let base = String(normalized[..<colonIdx])
+            let tag = String(normalized[normalized.index(after: colonIdx)...]).uppercased()
+            normalized = "\(base):\(tag)"
         }
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
