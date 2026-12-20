@@ -1,10 +1,14 @@
 # Contextual
 
-**Version:** v. 8.0 [MLX] (20 December 2026)
+**Version:** v. 8.0.1 [MLX] (20 December 2026)
 **Author:** Stafford Lumsden  
 **Project site:** https://staffordlumsden.github.io/Contextual/  
 
 Welcome to **Contextual**, a feature rich CLI for local chat, RAG, and data prep using local LLMs (.GGUF) served by Ollama, LiteRT-LM, Apple Foundation Models, as well as MLX Safetensors.
+
+> **Contextual for macOS App (`contextual-macos-v8-mlx`):** A native Apple Silicon SwiftUI/AppKit rebuild of `Contextual.app` lives on the [`contextual-macos-v8-mlx`](contextual-macos-v8-mlx) branch under `macos/`.
+
+> **New in v. 8.0.1 [MLX]:** Updates the macOS app with live sidebar server status cards for **Ollama**, **LiteRT-LM**, **MLX Server**, and **Apple FM**; restores **AFM3 Core Advanced** discovery and automatic `fm serve` startup via `/usr/bin/fm`; adds a persistent **System / Light / Dark** appearance toggle; and updates the app banner text to note it is a native macOS app based on the original CLI.
 
 > **New in v. 8.0 [MLX]:** Contextual discovers MLX safetensors models served by `mlx_lm.server` (default `http://127.0.0.1:8080/v1`) and cached in `~/.cache/huggingface/hub`. Selecting an MLX model automatically starts `mlx_lm.server` in the background (reusing an existing matching server, and stopping only a process it started when Contextual exits), mapping `num_predict`, `repeat_penalty`, `min_p`, `top_k`, `top_p`, `seed`, `stop`, and `/set think`/`/set nothink` to the server's OpenAI-compatible Chat Completions API.
 

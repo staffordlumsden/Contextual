@@ -18,7 +18,16 @@ final class BackendManager {
 
     // MARK: - Discovery
 
-    func discoverAll(settings: ContextualSettings) async -> (chatModels: [ChatModel], embeddingModels: [String], mlxRunningModel: String?) {
+    struct DiscoverySnapshot {
+        let chatModels: [ChatModel]
+        let embeddingModels: [String]
+        let mlxRunningModel: String?
+        let ollamaModelCount: Int
+        let litertModelCount: Int
+        let afmRunningModel: String?
+    }
+
+    func discoverAll(settings: ContextualSettings) async -> DiscoverySnapshot {
         async let ollamaModels = discoverOllamaModels(baseURL: settings.ollamaBaseURL)
         async let litertModels = discoverOpenAIModels(baseURL: settings.litertBaseURL, backend: .litert)
         async let mlxServerModels = discoverOpenAIModels(baseURL: settings.mlxBaseURL, backend: .mlx)
@@ -59,7 +68,14 @@ final class BackendManager {
         all.append(contentsOf: mlxCombined)
         all.append(contentsOf: afmFinal)
 
-        return (all, embeddingModels, mlxServed.first?.model)
+        return DiscoverySnapshot(
+            chatModels: all,
+            embeddingModels: embeddingModels,
+            mlxRunningModel: mlxServed.first?.model,
+            ollamaModelCount: ollama.count,
+            litertModelCount: litert.count,
+            afmRunningModel: afm.first?.model
+        )
     }
 
     private func discoverOllamaModels(baseURL: String) async -> [ChatModel] {
@@ -290,21 +306,38 @@ final class BackendManager {
 
     // MARK: - Apple Foundation Models (fm serve) Lifecycle
 
-    func ensureAFMServer(settings: ContextualSettings) async throws {
+    func isManagingAFM() -> Bool {
+        processLock.lock()
+        defer { processLock.unlock() }
+        guard let proc = afmProcess, proc.isRunning else { return false }
+        return true
+    }
+
+    func ensureAFMServer(
+        settings: ContextualSettings,
+        onStatus: ((BackendServerState) -> Void)? = nil
+    ) async throws {
         let existing = await discoverOpenAIModels(baseURL: settings.afmBaseURL, backend: .afm)
         if !existing.isEmpty {
+            onStatus?(.running(detail: ContextualConstants.afmDisplayName, managed: isManagingAFM()))
             return
         }
 
         guard let fmExecutable = findExecutable(named: "fm") else {
-            throw ContextualError.executableNotFound("fm")
+            let err = ContextualError.executableNotFound("fm")
+            onStatus?(.error(message: err.localizedDescription))
+            throw err
         }
 
         guard let parsed = URL(string: settings.afmBaseURL),
               let host = parsed.host else {
-            throw ContextualError.message("Invalid Apple FM base URL.")
+            let err = ContextualError.message("Invalid Apple FM base URL.")
+            onStatus?(.error(message: err.localizedDescription))
+            throw err
         }
         let port = parsed.port ?? 1976
+
+        onStatus?(.starting(detail: "fm serve"))
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: fmExecutable)
@@ -316,7 +349,12 @@ final class BackendManager {
         let errPipe = Pipe()
         proc.standardError = errPipe
 
-        try proc.run()
+        do {
+            try proc.run()
+        } catch {
+            onStatus?(.error(message: error.localizedDescription))
+            throw error
+        }
 
         processLock.lock()
         afmProcess = proc
@@ -333,17 +371,21 @@ final class BackendManager {
                 let msg = errText.isEmpty
                     ? "fm serve exited with status \(proc.terminationStatus)."
                     : "fm serve exited: \(errText.suffix(300))"
+                onStatus?(.error(message: msg))
                 throw ContextualError.message(msg)
             }
             let served = await discoverOpenAIModels(baseURL: settings.afmBaseURL, backend: .afm)
             if !served.isEmpty {
+                onStatus?(.running(detail: ContextualConstants.afmDisplayName, managed: true))
                 return
             }
             try await Task.sleep(nanoseconds: 500_000_000)
         }
 
         stopAFMServer()
-        throw ContextualError.serverStartTimeout("fm serve")
+        let err = ContextualError.serverStartTimeout("fm serve")
+        onStatus?(.error(message: err.localizedDescription))
+        throw err
     }
 
     func stopAFMServer() {

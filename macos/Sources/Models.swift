@@ -2,8 +2,8 @@ import Foundation
 
 enum ContextualConstants {
     static let appName = "Contextual"
-    static let version = "8.0.0"
-    static let displayVersion = "v. 8.0 [MLX] (20 December 2026)"
+    static let version = "8.0.1"
+    static let displayVersion = "v. 8.0.1 [MLX] (20 December 2026)"
     static let bundleIdentifier = "au.greatbespoke.contextual"
 
     static let preface = "Contextual: a native macOS app (based on the original CLI) for local chat, RAG, and data prep using local LLMs (.GGUF) served by Ollama, LiteRT-LM, Apple Foundation Models, as well as MLX Safetensors."
@@ -324,6 +324,30 @@ struct GenerationParameters: Codable, Equatable {
     }
 }
 
+enum AppAppearance: String, CaseIterable, Codable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var sfSymbol: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.fill"
+        }
+    }
+}
+
 struct ContextualSettings: Codable, Equatable {
     var ollamaBaseURL: String = ContextualConstants.defaultOllamaBaseURL
     var litertBaseURL: String = ContextualConstants.defaultLiteRTBaseURL
@@ -335,7 +359,32 @@ struct ContextualSettings: Codable, Equatable {
     var systemPrompt: String = ""
     var thinkingEnabled: Bool = false
     var ragChunkCount: Int = 5
+    var appearance: AppAppearance = .system
     var parameters: GenerationParameters = ParameterPreset.balanced.parameters
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case ollamaBaseURL, litertBaseURL, mlxBaseURL, afmBaseURL
+        case mlxServerExecutable, mlxContextTokens, litertContextTokens
+        case systemPrompt, thinkingEnabled, ragChunkCount, appearance, parameters
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ollamaBaseURL = try c.decodeIfPresent(String.self, forKey: .ollamaBaseURL) ?? ContextualConstants.defaultOllamaBaseURL
+        litertBaseURL = try c.decodeIfPresent(String.self, forKey: .litertBaseURL) ?? ContextualConstants.defaultLiteRTBaseURL
+        mlxBaseURL = try c.decodeIfPresent(String.self, forKey: .mlxBaseURL) ?? ContextualConstants.defaultMLXBaseURL
+        afmBaseURL = try c.decodeIfPresent(String.self, forKey: .afmBaseURL) ?? ContextualConstants.defaultAFMBaseURL
+        mlxServerExecutable = try c.decodeIfPresent(String.self, forKey: .mlxServerExecutable) ?? ""
+        mlxContextTokens = try c.decodeIfPresent(Int.self, forKey: .mlxContextTokens) ?? ContextualConstants.defaultMLXContextTokens
+        litertContextTokens = try c.decodeIfPresent(Int.self, forKey: .litertContextTokens) ?? ContextualConstants.defaultLiteRTContextTokens
+        systemPrompt = try c.decodeIfPresent(String.self, forKey: .systemPrompt) ?? ""
+        thinkingEnabled = try c.decodeIfPresent(Bool.self, forKey: .thinkingEnabled) ?? false
+        ragChunkCount = try c.decodeIfPresent(Int.self, forKey: .ragChunkCount) ?? 5
+        appearance = try c.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .system
+        parameters = try c.decodeIfPresent(GenerationParameters.self, forKey: .parameters) ?? ParameterPreset.balanced.parameters
+    }
 
     static func load() -> ContextualSettings {
         guard let data = try? Data(contentsOf: ContextualConstants.settingsURL),
@@ -443,6 +492,33 @@ struct CSVPrepResult {
     let previewLines: [String]
 }
 
+enum BackendServerState: Equatable {
+    case stopped
+    case starting(detail: String)
+    case running(detail: String, managed: Bool)
+    case error(message: String)
+
+    var statusText: String {
+        switch self {
+        case .stopped: return "Stopped"
+        case .starting(let detail): return "Starting \(detail)…"
+        case .running(let detail, let managed):
+            return managed ? "Running (managed): \(detail)" : "Running (external): \(detail)"
+        case .error(let msg): return "Error: \(msg)"
+        }
+    }
+
+    var isRunning: Bool {
+        if case .running = self { return true }
+        return false
+    }
+
+    var isBusy: Bool {
+        if case .starting = self { return true }
+        return false
+    }
+}
+
 enum MLXServerState: Equatable {
     case stopped
     case starting(model: String)
@@ -457,6 +533,11 @@ enum MLXServerState: Equatable {
             return managed ? "Running (managed): \(model)" : "Running (external): \(model)"
         case .error(let msg): return "Error: \(msg)"
         }
+    }
+
+    var isRunning: Bool {
+        if case .running = self { return true }
+        return false
     }
 
     var isBusy: Bool {

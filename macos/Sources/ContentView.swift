@@ -67,7 +67,7 @@ struct SidebarView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(ContextualConstants.appName)
                         .font(.system(size: 15, weight: .bold))
-                    Text("V8.0 [MLX]")
+                    Text("V8.0.1 [MLX]")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundStyle(Color.contextualTeal)
                         .tracking(1.0)
@@ -144,9 +144,16 @@ struct SidebarView: View {
 
             Divider()
 
-            // MLX Server Status Card
-            MLXStatusSidebarCard()
-                .padding(10)
+            // Appearance Toggle (System / Light / Dark)
+            AppearancePickerRow()
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+
+            // Server Status Cards (Ollama, LiteRT-LM, MLX, AFM)
+            ServerStatusSidebarSection()
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
         }
     }
 
@@ -173,38 +180,138 @@ struct SidebarView: View {
     }
 }
 
-struct MLXStatusSidebarCard: View {
+struct AppearancePickerRow: View {
     @EnvironmentObject var store: ContextualStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label("MLX Server", systemImage: "bolt.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.contextualTeal)
-                Spacer()
-                if case .running(_, let managed) = store.mlxServerState, managed {
-                    Button("Stop") {
-                        store.stopMLXServer()
-                    }
-                    .font(.caption2)
-                    .buttonStyle(.bordered)
+        VStack(alignment: .leading, spacing: 4) {
+            Text("APPEARANCE")
+                .font(.system(size: 9, weight: .bold))
+                .tracking(0.6)
+                .foregroundStyle(.secondary)
+            Picker("Appearance", selection: Binding(
+                get: { store.settings.appearance },
+                set: { store.setAppearance($0) }
+            )) {
+                ForEach(AppAppearance.allCases) { mode in
+                    Label(mode.label, systemImage: mode.sfSymbol).tag(mode)
                 }
             }
-            Text(store.mlxServerState.statusText)
-                .font(.system(size: 10, design: .monospaced))
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
+    }
+}
+
+struct ServerStatusSidebarSection: View {
+    @EnvironmentObject var store: ContextualStore
+
+    var body: some View {
+        VStack(spacing: 6) {
+            BackendStatusCard(
+                title: "Ollama",
+                sfSymbol: "shippingbox",
+                statusText: store.ollamaServerState.statusText,
+                dotColor: dotColor(running: store.ollamaServerState.isRunning, busy: store.ollamaServerState.isBusy, isError: isError(store.ollamaServerState)),
+                canStop: false,
+                onStop: nil
+            )
+            BackendStatusCard(
+                title: "LiteRT-LM",
+                sfSymbol: "cpu",
+                statusText: store.litertServerState.statusText,
+                dotColor: dotColor(running: store.litertServerState.isRunning, busy: store.litertServerState.isBusy, isError: isError(store.litertServerState)),
+                canStop: false,
+                onStop: nil
+            )
+            BackendStatusCard(
+                title: "MLX Server",
+                sfSymbol: "bolt.fill",
+                statusText: store.mlxServerState.statusText,
+                dotColor: dotColor(running: store.mlxServerState.isRunning, busy: store.mlxServerState.isBusy, isError: isMLXError(store.mlxServerState)),
+                canStop: isManagedMLX(store.mlxServerState),
+                onStop: { store.stopMLXServer() }
+            )
+            BackendStatusCard(
+                title: "Apple FM",
+                sfSymbol: "apple.logo",
+                statusText: store.afmServerState.statusText,
+                dotColor: dotColor(running: store.afmServerState.isRunning, busy: store.afmServerState.isBusy, isError: isError(store.afmServerState)),
+                canStop: isManagedAFM(store.afmServerState),
+                onStop: { store.stopAFMServer() }
+            )
+        }
+    }
+
+    private func isError(_ state: BackendServerState) -> Bool {
+        if case .error = state { return true }
+        return false
+    }
+
+    private func isMLXError(_ state: MLXServerState) -> Bool {
+        if case .error = state { return true }
+        return false
+    }
+
+    private func isManagedMLX(_ state: MLXServerState) -> Bool {
+        if case .running(_, let managed) = state { return managed }
+        return false
+    }
+
+    private func isManagedAFM(_ state: BackendServerState) -> Bool {
+        if case .running(_, let managed) = state { return managed }
+        return false
+    }
+
+    private func dotColor(running: Bool, busy: Bool, isError: Bool) -> Color {
+        if isError { return .red }
+        if busy { return Color.contextualGold }
+        if running { return .green }
+        return .secondary.opacity(0.5)
+    }
+}
+
+struct BackendStatusCard: View {
+    let title: String
+    let sfSymbol: String
+    let statusText: String
+    let dotColor: Color
+    let canStop: Bool
+    let onStop: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6, height: 6)
+                Label(title, systemImage: sfSymbol)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color.contextualTeal)
+                Spacer()
+                if canStop, let onStop {
+                    Button("Stop", action: onStop)
+                        .font(.system(size: 9))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
+            }
+            Text(statusText)
+                .font(.system(size: 9.5, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
                 .textSelection(.enabled)
         }
-        .padding(10)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Color(nsColor: .controlBackgroundColor))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.contextualTeal.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.contextualTeal.opacity(0.28), lineWidth: 1)
         )
     }
 }
@@ -820,7 +927,7 @@ struct FooterStatusBar: View {
     var body: some View {
         HStack(spacing: 12) {
             Circle()
-                .fill(store.isGenerating || store.mlxServerState.isBusy ? Color.contextualGold : Color.green)
+                .fill(store.isGenerating || store.mlxServerState.isBusy || store.afmServerState.isBusy ? Color.contextualGold : Color.green)
                 .frame(width: 7, height: 7)
             Text(store.statusMessage)
                 .font(.system(size: 11))
@@ -911,6 +1018,18 @@ struct SettingsSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
+                Section("Appearance") {
+                    Picker("Theme", selection: Binding(
+                        get: { store.settings.appearance },
+                        set: { store.setAppearance($0) }
+                    )) {
+                        ForEach(AppAppearance.allCases) { mode in
+                            Label(mode.label, systemImage: mode.sfSymbol).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
                 Section("Backends") {
                     TextField("Ollama Base URL", text: $draft.ollamaBaseURL)
                     TextField("LiteRT-LM Base URL", text: $draft.litertBaseURL)

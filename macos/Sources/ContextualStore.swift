@@ -102,7 +102,10 @@ final class ContextualStore: ObservableObject {
     @Published var statusMessage: String = "Ready"
     @Published var errorBanner: String?
 
+    @Published var ollamaServerState: BackendServerState = .stopped
+    @Published var litertServerState: BackendServerState = .stopped
     @Published var mlxServerState: MLXServerState = .stopped
+    @Published var afmServerState: BackendServerState = .stopped
     @Published var activeRAGDocument: RAGDocument?
     @Published var isIndexingRAG: Bool = false
     @Published var ragStatusText: String = "No document loaded."
@@ -157,6 +160,14 @@ final class ContextualStore: ObservableObject {
             selectedEmbeddingModel = embeddingModels.first ?? ""
         }
 
+        ollamaServerState = result.ollamaModelCount > 0
+            ? .running(detail: "\(result.ollamaModelCount) model\(result.ollamaModelCount == 1 ? "" : "s")", managed: false)
+            : .stopped
+
+        litertServerState = result.litertModelCount > 0
+            ? .running(detail: "\(result.litertModelCount) model\(result.litertModelCount == 1 ? "" : "s")", managed: false)
+            : .stopped
+
         if let runningMLX = result.mlxRunningModel {
             if case .starting = mlxServerState {
                 // Keep starting state until ensureMLXServer resolves
@@ -165,6 +176,16 @@ final class ContextualStore: ObservableObject {
             }
         } else if case .running(_, let managed) = mlxServerState, !managed {
             mlxServerState = .stopped
+        }
+
+        if result.afmRunningModel != nil {
+            if case .starting = afmServerState {
+                // Keep starting state until ensureAFMServer resolves
+            } else {
+                afmServerState = .running(detail: ContextualConstants.afmDisplayName, managed: backendManager.isManagingAFM())
+            }
+        } else if case .running(_, let managed) = afmServerState, !managed {
+            afmServerState = .stopped
         }
 
         if let current = selectedModel,
@@ -209,7 +230,11 @@ final class ContextualStore: ObservableObject {
             Task {
                 do {
                     statusMessage = "Starting Apple Foundation Models (fm serve)…"
-                    try await backendManager.ensureAFMServer(settings: settings)
+                    try await backendManager.ensureAFMServer(settings: settings) { [weak self] state in
+                        Task { @MainActor in
+                            self?.afmServerState = state
+                        }
+                    }
                     statusMessage = "Apple FM ready: \(model.displayName)"
                 } catch {
                     errorBanner = error.localizedDescription
@@ -226,6 +251,17 @@ final class ContextualStore: ObservableObject {
         backendManager.stopMLXServer()
         mlxServerState = .stopped
         statusMessage = "MLX server stopped"
+    }
+
+    func stopAFMServer() {
+        backendManager.stopAFMServer()
+        afmServerState = .stopped
+        statusMessage = "Apple FM server stopped"
+    }
+
+    func setAppearance(_ appearance: AppAppearance) {
+        settings.appearance = appearance
+        settings.save()
     }
 
     func shutdown() {
@@ -332,7 +368,11 @@ final class ContextualStore: ObservableObject {
                     }
                 } else if model.backend == .afm {
                     statusMessage = "Ensuring Apple Foundation Models (fm serve) is running…"
-                    try await backendManager.ensureAFMServer(settings: currentSettings)
+                    try await backendManager.ensureAFMServer(settings: currentSettings) { [weak self] state in
+                        Task { @MainActor in
+                            self?.afmServerState = state
+                        }
+                    }
                 }
 
                 var payloadMessages: [[String: String]] = []

@@ -18,6 +18,7 @@ struct ContextualApp: App {
         WindowGroup(ContextualConstants.appName) {
             ContentView()
                 .environmentObject(store)
+                .preferredColorScheme(store.settings.appearance.swiftUIColorScheme)
                 .frame(minWidth: 920, minHeight: 620)
                 .onAppear {
                     appDelegate.onTerminate = { [weak store] in
@@ -45,6 +46,16 @@ struct ContextualApp: App {
                 }
                 .keyboardShortcut(",", modifiers: [.command])
             }
+        }
+    }
+}
+
+private extension AppAppearance {
+    var swiftUIColorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
         }
     }
 }
