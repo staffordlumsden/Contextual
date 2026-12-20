@@ -1162,7 +1162,7 @@ def print_banner(figlet_font=DEFAULT_FIGLET_FONT):
             console.print(Align.center(Text(line, style=f"bold {UI_THEMES[ui_theme]['accent']}")))
       
     console.print()  
-    console.print(Align.center(Text("©2026 Stafford Lumsden v. 8.0 [MLX] (20 December 2026)", style="white")), highlight=False)
+    console.print(Align.center(Text("©2026 Stafford Lumsden v. 8.0.1 [MLX] (20 December 2026)", style="white")), highlight=False)
     console.print("\n\n")  
     console.print(interface_section(Align.center("Contextual: a feature rich CLI for local chat, RAG, and data prep using local LLMs (.GGUF) served by Ollama, LiteRT-LM, Apple Foundation Models, as well as MLX Safetensors."), style="bold white", border_style="white"))
   
