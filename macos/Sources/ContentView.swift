@@ -632,8 +632,7 @@ struct MessageRowView: View {
                     }
                     .padding(12)
                 } else {
-                    markdownText(message.content)
-                        .textSelection(.enabled)
+                    MarkdownContentView(markdown: message.content)
                         .padding(12)
                         .background(bubbleBackground)
                         .overlay(
@@ -684,12 +683,7 @@ struct MessageRowView: View {
         }
     }
 
-    private func markdownText(_ text: String) -> Text {
-        if let attr = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            return Text(attr).font(.system(size: 13))
-        }
-        return Text(text).font(.system(size: 13))
-    }
+
 }
 
 struct ComposerView: View {
