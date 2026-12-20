@@ -146,6 +146,88 @@ class BackendTests(unittest.TestCase):
         self.assertIn("repeat_penalty", contextual2.supported_parameters(ollama))
         self.assertIn("temperature", contextual2.supported_parameters(litert))
 
+    def test_mlx_parameter_translation(self):
+        model = contextual2.ChatModel("mlx", "JamsilMonkey/gemma4-e4b-auslaw-v0.1")
+        body = contextual2.mlx_request_body(
+            model,
+            [{"role": "user", "content": "Hello"}],
+            {
+                "temperature": 0.2,
+                "top_p": 0.9,
+                "top_k": 40,
+                "min_p": 0.05,
+                "seed": 7,
+                "num_predict": 256,
+                "repeat_penalty": 1.1,
+                "num_ctx": 8192,
+            },
+            thinking_enabled=False,
+            stream=True,
+        )
+        self.assertEqual(body["model"], "JamsilMonkey/gemma4-e4b-auslaw-v0.1")
+        self.assertEqual(body["max_tokens"], 256)
+        self.assertEqual(body["repetition_penalty"], 1.1)
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual(body["stream_options"], {"include_usage": True})
+        self.assertNotIn("num_ctx", body)
+
+    @patch("contextual2.ensure_mlx_server")
+    @patch("contextual2.urllib.request.urlopen")
+    def test_mlx_stream_normalises_reasoning_and_usage(self, urlopen, ensure_server):
+        events = [
+            {"choices": [{"delta": {"reasoning": "Step 1."}}]},
+            {"choices": [{"delta": {"content": "Answer"}}]},
+            {"choices": [], "usage": {"prompt_tokens": 42, "completion_tokens": 7}},
+        ]
+        stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
+        urlopen.return_value = io.BytesIO(stream.encode("utf-8"))
+        model = contextual2.ChatModel("mlx", "JamsilMonkey/gemma4-e4b-auslaw-v0.1")
+        chunks = list(contextual2.mlx_chat_stream(
+            model, [{"role": "user", "content": "Hi"}], {}, thinking_enabled=True,
+        ))
+        ensure_server.assert_called_once_with("JamsilMonkey/gemma4-e4b-auslaw-v0.1")
+        self.assertEqual(chunks[0]["message"]["thinking"], "Step 1.")
+        self.assertEqual(chunks[1]["message"]["content"], "Answer")
+        self.assertEqual(chunks[-1]["prompt_eval_count"], 42)
+        self.assertEqual(chunks[-1]["eval_count"], 7)
+        self.assertTrue(chunks[-1]["done"])
+
+    @patch("contextual2.ensure_mlx_server")
+    @patch("contextual2.Prompt.ask", return_value="3")
+    @patch("contextual2.list_mlx_models", return_value=["JamsilMonkey/gemma4-e4b-auslaw-v0.1"])
+    @patch("contextual2.list_litert_models", return_value=["gemma4-26b"])
+    @patch("contextual2.ollama.list")
+    def test_grouped_picker_starts_mlx_server_on_selection(
+        self, ollama_list, _litert_models, _mlx_models, _prompt, ensure_server,
+    ):
+        ollama_list.return_value = {"models": [{"model": "qwen3:4b-instruct"}]}
+        selected = contextual2.select_chat_model(is_interactive=True)
+        self.assertEqual(selected, contextual2.ChatModel("mlx", "JamsilMonkey/gemma4-e4b-auslaw-v0.1"))
+        ensure_server.assert_called_once_with("JamsilMonkey/gemma4-e4b-auslaw-v0.1")
+
+    def test_mlx_backend_parameter_support(self):
+        mlx = contextual2.ChatModel("mlx", "JamsilMonkey/gemma4-e4b-auslaw-v0.1")
+        supported = contextual2.supported_parameters(mlx)
+        self.assertIn("repeat_penalty", supported)
+        self.assertIn("min_p", supported)
+        self.assertNotIn("num_ctx", supported)
+
+    def test_local_mlx_cache_discovery(self):
+        import tempfile
+        import os
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            valid = os.path.join(tmp, "models--Org--GoodMLX", "snapshots", "abc123")
+            os.makedirs(valid)
+            Path(valid, "config.json").write_text("{}", encoding="utf-8")
+            Path(valid, "model.safetensors").write_text("", encoding="utf-8")
+            onnx_only = os.path.join(tmp, "models--Org--OnlyONNX", "snapshots", "def456")
+            os.makedirs(onnx_only)
+            Path(onnx_only, "config.json").write_text("{}", encoding="utf-8")
+            Path(onnx_only, "model.onnx").write_text("", encoding="utf-8")
+            with patch.dict(os.environ, {"HF_HUB_CACHE": tmp}):
+                self.assertEqual(contextual2.list_local_mlx_models(), ["Org/GoodMLX"])
+
     @patch("contextual2.Prompt.ask", return_value="2")
     @patch("contextual2.list_litert_models", return_value=["gemma4-26b"])
     @patch("contextual2.ollama.list")

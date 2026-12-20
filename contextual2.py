@@ -130,8 +130,18 @@ PARAMETER_DESCRIPTIONS = {
 BACKEND_PARAMETER_SUPPORT = {
     "ollama": frozenset(VALID_GENERATION_PARAMETERS),
     "litert": frozenset({"seed", "num_predict", "top_k", "top_p", "temperature"}),
+    "mlx": frozenset({"seed", "num_predict", "top_k", "top_p", "min_p", "temperature", "repeat_penalty", "stop"}),
     "afm": frozenset({"num_predict", "temperature"}),
 }
+
+MLX_BASE_URL_ENV = "CONTEXTUAL_MLX_BASE_URL"
+DEFAULT_MLX_BASE_URL = "http://127.0.0.1:8080/v1"
+MLX_DISCOVERY_TIMEOUT_SECONDS = 2
+MLX_CONTEXT_WINDOW_ENV = "CONTEXTUAL_MLX_CONTEXT_TOKENS"
+MLX_DEFAULT_MAX_COMPLETION_TOKENS = int(os.environ.get("CONTEXTUAL_MLX_MAX_COMPLETION_TOKENS", "1024"))
+MLX_SERVER_START_TIMEOUT_SECONDS = 60
+_mlx_server_process = None
+_mlx_server_model = None
 
 AFM_BASE_URL_ENV = "CONTEXTUAL_AFM_BASE_URL"
 DEFAULT_AFM_BASE_URL = "http://127.0.0.1:1976/v1"
@@ -150,7 +160,7 @@ class ChatModel:
 
     @property
     def backend_label(self):
-        return {"litert": "LiteRT-LM", "afm": "Apple Foundation Models"}.get(self.backend, "Ollama")
+        return {"litert": "LiteRT-LM", "mlx": "MLX (mlx_lm)", "afm": "Apple Foundation Models"}.get(self.backend, "Ollama")
 
     @property
     def display_name(self):
@@ -165,6 +175,165 @@ class ChatModel:
 def litert_base_url():
     """Return the configured LiteRT-LM OpenAI-compatible API base URL."""
     return os.environ.get(LITERT_BASE_URL_ENV, DEFAULT_LITERT_BASE_URL).rstrip("/")
+
+
+def mlx_base_url():
+    """Return the configured MLX (mlx_lm.server) OpenAI-compatible API base URL."""
+    return os.environ.get(MLX_BASE_URL_ENV, DEFAULT_MLX_BASE_URL).rstrip("/")
+
+
+def _mlx_server_models():
+    request = urllib.request.Request(f"{mlx_base_url()}/models")
+    with urllib.request.urlopen(request, timeout=MLX_DISCOVERY_TIMEOUT_SECONDS) as response:
+        payload = json.load(response)
+    return [item["id"] for item in payload.get("data", []) if item.get("id")]
+
+
+def _hf_hub_cache_dir():
+    explicit = os.environ.get("HF_HUB_CACHE") or os.environ.get("HUGGINGFACE_HUB_CACHE")
+    if explicit:
+        return explicit
+    hf_home = os.environ.get("HF_HOME")
+    if hf_home:
+        return os.path.join(hf_home, "hub")
+    return os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "hub")
+
+
+def list_local_mlx_models():
+    """Discover cached Hugging Face repos containing config.json and safetensors weights."""
+    cache_dir = _hf_hub_cache_dir()
+    if not os.path.isdir(cache_dir):
+        return []
+    models = []
+    try:
+        entries = sorted(os.listdir(cache_dir))
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.startswith("models--"):
+            continue
+        snapshots_dir = os.path.join(cache_dir, entry, "snapshots")
+        if not os.path.isdir(snapshots_dir):
+            continue
+        try:
+            snapshots = os.listdir(snapshots_dir)
+        except OSError:
+            continue
+        has_weights = False
+        for snap in snapshots:
+            snap_path = os.path.join(snapshots_dir, snap)
+            if not os.path.isdir(snap_path):
+                continue
+            try:
+                files = os.listdir(snap_path)
+            except OSError:
+                continue
+            if "config.json" in files and any(name.endswith(".safetensors") for name in files):
+                has_weights = True
+                break
+        if has_weights:
+            models.append(entry[len("models--"):].replace("--", "/"))
+    return models
+
+
+def list_mlx_models():
+    """List models served by mlx_lm.server plus locally cached MLX safetensors models."""
+    models = []
+    seen = set()
+    try:
+        for model_id in _mlx_server_models():
+            if model_id not in seen:
+                models.append(model_id)
+                seen.add(model_id)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        pass
+    for model_id in list_local_mlx_models():
+        if model_id not in seen:
+            models.append(model_id)
+            seen.add(model_id)
+    return models
+
+
+def _find_mlx_server_executable():
+    executable = shutil.which("mlx_lm.server")
+    if executable:
+        return executable
+    fallback = os.path.join(os.path.expanduser("~"), ".local", "bin", "mlx_lm.server")
+    if os.path.isfile(fallback) and os.access(fallback, os.X_OK):
+        return fallback
+    return None
+
+
+def _stop_mlx_server():
+    """Stop only an mlx_lm.server process started by this Contextual process."""
+    global _mlx_server_process, _mlx_server_model
+    if _mlx_server_process is not None and _mlx_server_process.poll() is None:
+        _mlx_server_process.terminate()
+    _mlx_server_process = None
+    _mlx_server_model = None
+
+
+atexit.register(_stop_mlx_server)
+
+
+def ensure_mlx_server(model_id):
+    """Reuse or start mlx_lm.server in the background for the selected MLX model."""
+    global _mlx_server_process, _mlx_server_model
+    try:
+        serving = _mlx_server_models()
+        if model_id in serving:
+            return
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        serving = None
+
+    if mlx_base_url() != DEFAULT_MLX_BASE_URL:
+        raise RuntimeError(
+            f"MLX model '{model_id}' is not available at {mlx_base_url()}. "
+            "Contextual only starts mlx_lm.server for its default local endpoint."
+        )
+
+    if _mlx_server_process is not None and _mlx_server_process.poll() is None and _mlx_server_model != model_id:
+        _stop_mlx_server()
+    elif serving is not None and _mlx_server_process is None:
+        raise RuntimeError(
+            f"A server is already responding at {mlx_base_url()} serving {serving}, not '{model_id}'."
+        )
+
+    if _mlx_server_process is None or _mlx_server_process.poll() is not None:
+        executable = _find_mlx_server_executable()
+        if not executable:
+            raise RuntimeError(
+                "The MLX server CLI ('mlx_lm.server') is not installed or not on PATH. "
+                "Install it with: uv tool install mlx-lm"
+            )
+        try:
+            _mlx_server_process = subprocess.Popen(
+                [executable, "--model", model_id, "--host", "127.0.0.1", "--port", "8080"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            _mlx_server_model = model_id
+        except OSError as exc:
+            raise RuntimeError(f"Could not start 'mlx_lm.server': {exc}") from exc
+
+    deadline = time.monotonic() + MLX_SERVER_START_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        if _mlx_server_process.poll() is not None:
+            _mlx_server_process = None
+            _mlx_server_model = None
+            raise RuntimeError(
+                f"'mlx_lm.server' exited before '{model_id}' became available. "
+                "Check that mlx-lm can load this model and any external model volume is mounted."
+            )
+        try:
+            if model_id in _mlx_server_models():
+                return
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            time.sleep(0.3)
+            continue
+        time.sleep(0.3)
+    raise RuntimeError(f"Timed out waiting for 'mlx_lm.server' to load '{model_id}' at {mlx_base_url()}/models.")
 
 
 def afm_base_url():
@@ -278,6 +447,14 @@ def context_window_size(chat_model, generation_parameters):
     """Resolve the active context budget, rather than a model's theoretical maximum."""
     if chat_model.backend == "litert":
         return LITERT_CONTEXT_WINDOW_TOKENS
+    if chat_model.backend == "mlx":
+        override = os.environ.get(MLX_CONTEXT_WINDOW_ENV)
+        if override:
+            try:
+                return max(1, int(override))
+            except ValueError:
+                return None
+        return None
     if chat_model.backend == "afm":
         # Apple's on-device system model has a shared 4,096-token budget.
         # https://developer.apple.com/documentation/technotes/tn3193-managing-the-on-device-foundation-model-s-context-window
@@ -570,10 +747,77 @@ def afm_chat_stream(chat_model, messages, generation_parameters):
     }
 
 
+def mlx_request_body(chat_model, messages, generation_parameters, thinking_enabled, stream):
+    """Translate Contextual generation settings to mlx_lm.server's chat API."""
+    settings = effective_parameters(chat_model, generation_parameters)
+    body = {
+        "model": chat_model.model,
+        "messages": messages,
+        "stream": stream,
+        "max_tokens": settings.get("num_predict", MLX_DEFAULT_MAX_COMPLETION_TOKENS),
+        "chat_template_kwargs": {"enable_thinking": bool(thinking_enabled)},
+    }
+    for name in ("seed", "top_k", "top_p", "min_p", "temperature", "stop"):
+        if name in settings:
+            body[name] = settings[name]
+    if "repeat_penalty" in settings:
+        body["repetition_penalty"] = settings["repeat_penalty"]
+    if stream:
+        body["stream_options"] = {"include_usage": True}
+    return body
+
+
+def mlx_chat_stream(chat_model, messages, generation_parameters, thinking_enabled=False):
+    """Yield MLX (mlx_lm.server) stream events in Contextual's UI format."""
+    ensure_mlx_server(chat_model.model)
+    body = mlx_request_body(chat_model, messages, generation_parameters, thinking_enabled, stream=True)
+    request = urllib.request.Request(
+        f"{mlx_base_url()}/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+    )
+    usage = {}
+    try:
+        with urllib.request.urlopen(request, timeout=LITERT_INFERENCE_TIMEOUT_SECONDS) as response:
+            for raw_line in response:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if not data or data == "[DONE]":
+                    continue
+                event = json.loads(data)
+                if event.get("error"):
+                    raise RuntimeError(str(event["error"]))
+                if event.get("usage"):
+                    usage = event["usage"]
+                for choice in event.get("choices", []):
+                    delta = choice.get("delta", {})
+                    content = delta.get("content", "") or ""
+                    reasoning = delta.get("reasoning", "") or ""
+                    if content or reasoning:
+                        yield {"message": {"content": content, "thinking": reasoning}, "done": False}
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"MLX (mlx_lm) request failed: {_http_error_message(exc)}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Cannot reach MLX (mlx_lm) at {mlx_base_url()}: {exc.reason}") from exc
+
+    yield {
+        "message": {"content": "", "thinking": ""},
+        "done": True,
+        "prompt_eval_count": usage.get("prompt_tokens", 0),
+        "eval_count": usage.get("completion_tokens", 0),
+        "usage_available": "prompt_tokens" in usage and "completion_tokens" in usage,
+        "reasoning_tokens": 0,
+    }
+
+
 def stream_chat(chat_model, messages, generation_parameters, thinking_enabled=False):
     """Stream chat through the backend selected with the model."""
     if chat_model.backend == "litert":
         return litert_chat_stream(chat_model, messages, generation_parameters, thinking_enabled)
+    if chat_model.backend == "mlx":
+        return mlx_chat_stream(chat_model, messages, generation_parameters, thinking_enabled)
     if chat_model.backend == "afm":
         return afm_chat_stream(chat_model, messages, generation_parameters)
     return ollama.chat(
@@ -596,6 +840,31 @@ def chat_once(chat_model, messages, generation_parameters, thinking_enabled=Fals
             think=thinking_enabled,
             keep_alive=MODEL_KEEP_ALIVE,
         )
+
+    if chat_model.backend == "mlx":
+        ensure_mlx_server(chat_model.model)
+        body = mlx_request_body(chat_model, messages, generation_parameters, thinking_enabled, stream=False)
+        request = urllib.request.Request(
+            f"{mlx_base_url()}/chat/completions",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=LITERT_INFERENCE_TIMEOUT_SECONDS) as response:
+                payload = json.load(response)
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"MLX (mlx_lm) request failed: {_http_error_message(exc)}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Cannot reach MLX (mlx_lm) at {mlx_base_url()}: {exc.reason}") from exc
+        message = payload.get("choices", [{}])[0].get("message", {})
+        content = message.get("content") or ""
+        reasoning = message.get("reasoning") or ""
+        usage = payload.get("usage", {})
+        return {
+            "message": {"role": "assistant", "content": content, "thinking": reasoning},
+            "prompt_eval_count": usage.get("prompt_tokens", 0),
+            "eval_count": usage.get("completion_tokens", 0),
+        }
 
     if chat_model.backend == "afm":
         ensure_afm_server()
@@ -893,9 +1162,9 @@ def print_banner(figlet_font=DEFAULT_FIGLET_FONT):
             console.print(Align.center(Text(line, style=f"bold {UI_THEMES[ui_theme]['accent']}")))
       
     console.print()  
-    console.print(Align.center(Text("©2026 Stafford Lumsden v. 7.0 [Interface] (20 November 2026)", style="white")), highlight=False)
+    console.print(Align.center(Text("©2026 Stafford Lumsden v. 8.0 [MLX] (20 December 2026)", style="white")), highlight=False)
     console.print("\n\n")  
-    console.print(interface_section(Align.center("Contextual: a feature rich CLI for local chat, RAG and data prep using local LLMs served by Ollama, LiteRT-LM and Apple's on device Foundation Models or pull a model from Huggingface."), style="bold white", border_style="white"))
+    console.print(interface_section(Align.center("Contextual: a feature rich CLI for local chat, RAG, and data prep using local LLMs (.GGUF) served by Ollama, LiteRT-LM, Apple Foundation Models, as well as MLX Safetensors."), style="bold white", border_style="white"))
   
 def print_help(chat_model=None):
     """Prints a responsive, color-coded help message with available commands."""  
@@ -1269,8 +1538,10 @@ def select_chat_model(is_interactive):
     """List chat models by serving backend and return the selected model."""
     ollama_models = []
     litert_models = []
+    mlx_models = []
     ollama_error = None
     litert_error = None
+    mlx_error = None
 
     try:
         models_info = ollama.list()  
@@ -1283,14 +1554,20 @@ def select_chat_model(is_interactive):
     except Exception as exc:
         litert_error = str(exc)
 
+    try:
+        mlx_models = list_mlx_models()
+    except Exception as exc:
+        mlx_error = str(exc)
+
     choices = [ChatModel("ollama", name) for name in ollama_models]
     choices.extend(ChatModel("litert", name) for name in litert_models)
+    choices.extend(ChatModel("mlx", name) for name in mlx_models)
     choices.append(ChatModel("afm", AFM_MODEL_ID))
 
     if not is_interactive:
         if choices:
             return choices[0]
-        console.print(interface_section("[bold red]No chat models are available from Ollama, LiteRT-LM or Apple Foundation Models.[/bold red]"))
+        console.print(interface_section("[bold red]No chat models are available from Ollama, LiteRT-LM, MLX or Apple Foundation Models.[/bold red]"))
         return None
 
     model_lines = ["[bold cyan]Ollama served models[/bold cyan]"]
@@ -1314,7 +1591,18 @@ def select_chat_model(is_interactive):
         status = f"Unavailable at {litert_base_url()}: {litert_error}" if litert_error else "No chat models found"
         model_lines.append(f"[dim]{status}[/dim]")
 
-    afm_index = len(ollama_models) + len(litert_models) + 1
+    model_lines.extend(["", "[bold blue]MLX (mlx_lm) served models[/bold blue]"])
+    if mlx_models:
+        start_index = len(ollama_models) + len(litert_models)
+        model_lines.extend(
+            f"[yellow]{index + 1}[/yellow]: {model.display_name} [dim](starts mlx_lm.server when selected)[/dim]"
+            for index, model in enumerate(choices[start_index:start_index + len(mlx_models)], start=start_index)
+        )
+    else:
+        status = f"Unavailable: {mlx_error}" if mlx_error else f"No cached MLX models or server at {mlx_base_url()}"
+        model_lines.append(f"[dim]{status}[/dim]")
+
+    afm_index = len(ollama_models) + len(litert_models) + len(mlx_models) + 1
     model_lines.extend([
         "",
         "[bold green]Apple Foundation Models[/bold green]",
@@ -1334,7 +1622,13 @@ def select_chat_model(is_interactive):
             index = int(choice)
             if 1 <= index <= len(choices):
                 selected_model = choices[index - 1]
-                if selected_model.backend == "afm":
+                if selected_model.backend == "mlx":
+                    try:
+                        ensure_mlx_server(selected_model.model)
+                    except RuntimeError as exc:
+                        console.print(interface_section(f"[bold red]{exc}[/bold red]", title="[red]MLX (mlx_lm) unavailable[/red]"))
+                        return None
+                elif selected_model.backend == "afm":
                     try:
                         ensure_afm_server()
                     except RuntimeError as exc:

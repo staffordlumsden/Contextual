@@ -1,10 +1,12 @@
 # Contextual
 
-**Version:** v. 7.0 [Interface] (20 November 2026)
+**Version:** v. 8.0 [MLX] (20 December 2026)
 **Author:** Stafford Lumsden  
 **Project site:** https://staffordlumsden.github.io/Contextual/  
 
-Welcome to **Contextual**, a feature rich CLI for interacting with local models served by Ollama, LiteRT-LM and Apple Foundation Models. Ollama-compatible Hugging Face models can also be imported from the chat-model picker.
+Welcome to **Contextual**, a feature rich CLI for local chat, RAG, and data prep using local LLMs (.GGUF) served by Ollama, LiteRT-LM, Apple Foundation Models, as well as MLX Safetensors.
+
+> **New in v. 8.0 [MLX]:** Contextual discovers MLX safetensors models served by `mlx_lm.server` (default `http://127.0.0.1:8080/v1`) and cached in `~/.cache/huggingface/hub`. Selecting an MLX model automatically starts `mlx_lm.server` in the background (reusing an existing matching server, and stopping only a process it started when Contextual exits), mapping `num_predict`, `repeat_penalty`, `min_p`, `top_k`, `top_p`, `seed`, `stop`, and `/set think`/`/set nothink` to the server's OpenAI-compatible Chat Completions API.
 
 > **New in v. 7.0 [Interface]:** A Seoul256 interface with coloured multiline input, borderless shaded sections and `/light` and `/dark` themes. The status area shows context capacity, approximate context remaining and colour-coded session token totals. Long responses leave only their completed Markdown rendering in scrollback, and Apple Foundation Models token reporting is fixed. Image generation has been removed.
 
